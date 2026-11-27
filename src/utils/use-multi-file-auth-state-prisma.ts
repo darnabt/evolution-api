@@ -81,7 +81,14 @@ const logger = new Logger('useMultiFileAuthStatePrisma');
 async function writeFileAtomic(file: string, dataString: string) {
   const tmp = `${file}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
   try {
-    await fs.writeFile(tmp, dataString);
+    // darnabt 1127wb F1: fsync before rename, so a power cut / kill -9 never leaves a renamed-but-empty file
+    const handle = await fs.open(tmp, 'w');
+    try {
+      await handle.writeFile(dataString);
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
     await fs.rename(tmp, file);
   } catch (error) {
     await fs.unlink(tmp).catch(() => undefined);
@@ -133,6 +140,20 @@ function saveCredsLatest(sessionId: string, dataString: string, mirrorFile: stri
   });
   credsWriter.set(sessionId, writer);
   return writer;
+}
+
+// darnabt 1127wb F1: the one rule for where creds come from (pure, unit-tested in test/auth-state-fail-closed.test.ts).
+// `saved` only ever comes from a DB read that WORKED (a failed read throws before this).
+export function chooseCreds(
+  saved: { found: boolean; creds?: any },
+  mirror: any,
+): { source: 'db' | 'mirror' | 'new'; creds?: any } {
+  if (saved.found) {
+    if (!saved.creds) throw new Error('saved creds found but empty');
+    return { source: 'db', creds: saved.creds };
+  }
+  if (mirror) return { source: 'mirror', creds: mirror };
+  return { source: 'new' };
 }
 
 export default async function useMultiFileAuthStatePrisma(
@@ -190,12 +211,12 @@ export default async function useMultiFileAuthStatePrisma(
           }
         }
       } else {
-        rawData = await getAuthKey(sessionId);
+        // darnabt 1127wb F1: creds never read as "missing" on a DB error — fail closed
+        const saved = await readSavedCreds();
+        return saved.found ? saved.creds : null;
       }
-
-      const parsedData = JSON.parse(rawData, BufferJSON.reviver);
-      return parsedData;
-    } catch {
+    } catch (error) {
+      if (key === 'creds') throw error;
       return null;
     }
   }
@@ -264,9 +285,28 @@ export default async function useMultiFileAuthStatePrisma(
     throw new Error('auth read failed, keeping saved login, will retry');
   }
 
+  // darnabt 1127wb F1: read the DB first, fall back to the creds.json mirror. New creds ONLY when the DB read
+  // WORKED, found no row AND there is no mirror. A DB error throws (never initAuthCreds).
+  async function readMirrorCreds(): Promise<any> {
+    const file = localFile('creds');
+    if (!(await fileExists(file))) return undefined;
+    const raw = await fs.readFile(file, { encoding: 'utf-8' });
+    try {
+      return JSON.parse(raw, BufferJSON.reviver) || undefined;
+    } catch (error) {
+      // an unreadable mirror is NOT "no backup": refuse to make new creds
+      logger.error(`creds mirror unreadable, refusing new creds: sessionId=${sessionId} bytes=${raw?.length ?? 0}`);
+      throw new Error(`creds mirror unreadable: ${error?.message ?? error}`);
+    }
+  }
+
   const saved = await readSavedCreds();
-  let creds = saved.creds;
-  if (!saved.found) {
+  const decision = chooseCreds(saved, saved.found ? undefined : await readMirrorCreds());
+  let creds = decision.creds;
+  if (decision.source === 'mirror') {
+    logger.warn(`creds row missing, restored from creds.json mirror: sessionId=${sessionId}`);
+    await writeData(creds, 'creds');
+  } else if (decision.source === 'new') {
     creds = initAuthCreds();
     await writeData(creds, 'creds');
   }
