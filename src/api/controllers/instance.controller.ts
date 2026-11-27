@@ -17,6 +17,10 @@ import { v4 } from 'uuid';
 
 import { ProxyController } from './proxy.controller';
 
+// darnabt 1127wb F2: single-flight restart per instance (never two sockets on the same creds).
+const restartsInFlight = new Map<string, Promise<any>>();
+const RESTART_WAIT_MS = 8000;
+
 export class InstanceController {
   constructor(
     private readonly waMonitor: WAMonitoringService,
@@ -343,6 +347,25 @@ export class InstanceController {
     }
   }
 
+  private async restartOneSocket(instanceName: string, instance: any) {
+    if (this.configService.get<Chatwoot>('CHATWOOT').ENABLED) instance.clearCacheChatwoot();
+    const before = instance.client;
+    instance.client?.ws?.close();
+    instance.client?.end(new Error('restart'));
+    // Wait for the close handler's reconnect: a new client object, then 'open'.
+    const deadline = Date.now() + RESTART_WAIT_MS;
+    while (Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 500));
+      if (instance.client !== before && instance.connectionStatus?.state === 'open') break;
+    }
+    // Zombie case (event E: the close handler never ran, so no new client was made): reconnect once ourselves.
+    if (instance.client === before) {
+      this.logger.warn(`restart "${instanceName}": close handler did not reconnect in ${RESTART_WAIT_MS} ms — connecting once`);
+      return await this.connectToWhatsapp({ instanceName });
+    }
+    return { instance: { instanceName, status: instance.connectionStatus?.state || 'connecting' } };
+  }
+
   public async restartInstance({ instanceName }: InstanceDto) {
     try {
       const instance = this.waMonitor.waInstances[instanceName];
@@ -371,11 +394,14 @@ export class InstanceController {
 
       // Fallback for Baileys (uses different mechanism)
       if (state === 'open' || state === 'connecting') {
-        if (this.configService.get<Chatwoot>('CHATWOOT').ENABLED) instance.clearCacheChatwoot();
-
-        instance.client?.ws?.close();
-        instance.client?.end(new Error('restart'));
-        return await this.connectToWhatsapp({ instanceName });
+        // darnabt 1127wb F2: ONE socket per restart. end() fires connection 'close' (no status code), and the
+        // Baileys close handler reconnects by itself — calling connectToWhatsapp here as well made two sockets
+        // on the same creds (same-second double closes). Calls while a restart is in flight join it.
+        const running = restartsInFlight.get(instanceName);
+        if (running) return await running;
+        const job = this.restartOneSocket(instanceName, instance).finally(() => restartsInFlight.delete(instanceName));
+        restartsInFlight.set(instanceName, job);
+        return await job;
       }
 
       return {
