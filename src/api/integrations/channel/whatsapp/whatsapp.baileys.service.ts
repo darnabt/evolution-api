@@ -803,6 +803,24 @@ export class BaileysStartupService extends ChannelStartupService {
       this.sendDataWebhook(Events.CALL, payload, true, ['websocket']);
     });
 
+    // darnabt: WhatsApp now delivers some story (status) updates as a top-level <status> stanza. Baileys has no
+    // handler for that tag, so it was never acked; the server re-delivered the same stanza on every reconnect and
+    // ~50 min later closed the stream with stream:error <ack class="status" id=...> (code 500), on all numbers.
+    // Ack it the way Baileys acks any non-message stanza (id, to=from, class=tag, type/participant/recipient).
+    // Statuses are not used, so nothing else is done with it.
+    this.client.ws.on('CB:status', async (node: any) => {
+      try {
+        this.logger.info(
+          `status stanza acked: attrs=${JSON.stringify(node?.attrs ?? {})} child=${
+            Array.isArray(node?.content) ? node.content[0]?.tag : typeof node?.content
+          }`,
+        );
+        await (this.client as any).sendMessageAck(node);
+      } catch (e) {
+        this.logger.warn(`status stanza ack failed: ${(e as Error)?.message}`);
+      }
+    });
+
     this.client.ws.on('CB:ack,class:call', (packet) => {
       console.log('CB:ack,class:call', packet);
       const payload = { event: 'CB:ack,class:call', packet: packet };
