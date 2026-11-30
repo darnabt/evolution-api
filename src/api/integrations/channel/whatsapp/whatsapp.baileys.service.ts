@@ -1,4 +1,5 @@
 import { getCollectionsDto } from '@api/dto/business.dto';
+import { keyAskDecision, recordKeyAsk } from '@utils/darnabt-key-ask-gate';
 import { OfferCallDto } from '@api/dto/call.dto';
 import {
   ArchiveChatDto,
@@ -752,10 +753,12 @@ export class BaileysStartupService extends ChannelStartupService {
         }
 
         const isGroupJid = this.localSettings.groupsIgnore && isJidGroup(jid);
-        const isBroadcast = !this.localSettings.readStatus && isJidBroadcast(jid);
+        // darnabt 1127wb F3: never ignore status@broadcast here. Baileys answers an ignored message with a NACK
+        // (UnhandledError) and WhatsApp closes the stream ("Stream Errored (ack)", 328 times since 11-09) ->
+        // a full reconnect each time. Statuses are accepted (normal ack) and dropped in messages.upsert instead.
         const isNewsletter = isJidNewsletter(jid);
 
-        return isGroupJid || isBroadcast || isNewsletter;
+        return isGroupJid || isNewsletter;
       },
       syncFullHistory: this.localSettings.syncFullHistory,
       shouldSyncHistoryMessage: (msg: proto.Message.IHistorySyncNotification) => {
@@ -1470,6 +1473,10 @@ export class BaileysStartupService extends ChannelStartupService {
     ) => {
       try {
         for (const received of messages) {
+          // darnabt 1127wb F3: statuses are no longer ignored at the socket (see shouldIgnoreJid) -> drop here
+          if (!this.localSettings.readStatus && received?.key?.remoteJid && isJidBroadcast(received.key.remoteJid)) {
+            continue;
+          }
           if (
             received?.messageStubParameters?.some?.((param) =>
               [
@@ -4432,7 +4439,11 @@ export class BaileysStartupService extends ChannelStartupService {
         ).toISOString()}`,
       );
     }
-    if (keysBad && !onHold && Date.now() - this.appStateLastKeyRequest > 10 * 60_000) {
+    // darnabt 1127wb F3: at most one key ask per 6 h per number, and only for key ids never asked before
+    const gate = keysBad && !onHold ? keyAskDecision(this.instance.name, badIds) : null;
+    if (gate && !gate.ask) this.logger.warn(`app-state heal: no key ask — ${gate.reason}`);
+    if (gate?.ask) {
+      recordKeyAsk(this.instance.name, badIds);
       this.appStateLastKeyRequest = Date.now();
       const r: any = await this.requestAppStateKeys({ waitSeconds: 30, auto: true });
       this.logger.warn(`app-state heal: key re-request ok=${r?.ok} resync=${JSON.stringify(r?.resync ?? {})}`);
