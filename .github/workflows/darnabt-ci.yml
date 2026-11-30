@@ -1,0 +1,24 @@
+name: darnabt-ci
+on:
+  push:
+    branches: ['release/**', 'fix/**']
+  workflow_dispatch:
+jobs:
+  test-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - name: Prisma client (postgresql)
+        run: npx prisma generate --schema ./prisma/postgresql-schema.prisma
+      - name: Unit tests
+        run: npx tsx --test test/auth-state-fail-closed.test.ts test/f2-ended-by.test.ts test/darnabt-key-ask-gate.test.ts
+      - name: Typecheck + build
+        run: npm run build
+      - name: Docker image builds (same Dockerfile Railway uses)
+        run: docker build -t evo-ci .

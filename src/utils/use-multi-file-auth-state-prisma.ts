@@ -144,17 +144,8 @@ function saveCredsLatest(sessionId: string, dataString: string, mirrorFile: stri
 
 // darnabt 1127wb F1: the one rule for where creds come from (pure, unit-tested in test/auth-state-fail-closed.test.ts).
 // `saved` only ever comes from a DB read that WORKED (a failed read throws before this).
-export function chooseCreds(
-  saved: { found: boolean; creds?: any },
-  mirror: any,
-): { source: 'db' | 'mirror' | 'new'; creds?: any } {
-  if (saved.found) {
-    if (!saved.creds) throw new Error('saved creds found but empty');
-    return { source: 'db', creds: saved.creds };
-  }
-  if (mirror) return { source: 'mirror', creds: mirror };
-  return { source: 'new' };
-}
+export { chooseCreds } from './darnabt-creds-choice';
+import { chooseCreds } from './darnabt-creds-choice';
 
 export default async function useMultiFileAuthStatePrisma(
   sessionId: string,
