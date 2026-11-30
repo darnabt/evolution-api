@@ -14,6 +14,25 @@ import { join } from 'path';
 
 import { CacheService } from './cache.service';
 
+// darnabt 1127wb F2: who ended the link, from the instance row. ownLogout = our own logout call;
+// whatsapp:<code>:<tag>[:<type>] = WhatsApp closed it (e.g. whatsapp:401:conflict:device_removed). Never throws.
+export function endedByFrom(row?: any): string {
+  try {
+    const raw = row?.disconnectionObject;
+    const text = typeof raw === 'string' ? raw : JSON.stringify(raw ?? '');
+    const code = row?.disconnectionReasonCode;
+    if (text.includes('Log out instance')) return 'ownLogout';
+    if (code) {
+      const tag = /"tag":"([^"]+)"/.exec(text)?.[1] ?? '';
+      const type = /"type":"([^"]+)"/.exec(text)?.[1] ?? '';
+      return `whatsapp:${code}:${tag}${type ? ':' + type : ''}`;
+    }
+  } catch {
+    // fall through
+  }
+  return 'unknown';
+}
+
 export class WAMonitoringService {
   constructor(
     private readonly eventEmitter: EventEmitter2,
@@ -166,20 +185,7 @@ export class WAMonitoringService {
     const live = join(INSTANCE_DIR, instanceId);
     const removedDir = join(INSTANCE_DIR, '_removed');
     const dest = join(removedDir, `${instanceId}-${new Date().toISOString().replace(/[:.]/g, '-')}`);
-    let endedBy = 'unknown';
-    try {
-      const raw = row?.disconnectionObject;
-      const text = typeof raw === 'string' ? raw : JSON.stringify(raw ?? '');
-      const code = row?.disconnectionReasonCode;
-      if (text.includes('Log out instance')) endedBy = 'ownLogout';
-      else if (code) {
-        const tag = /"tag":"([^"]+)"/.exec(text)?.[1] ?? '';
-        const type = /"type":"([^"]+)"/.exec(text)?.[1] ?? '';
-        endedBy = `whatsapp:${code}:${tag}${type ? ':' + type : ''}`;
-      }
-    } catch {
-      // keep 'unknown'
-    }
+    const endedBy = endedByFrom(row);
     try {
       mkdirSync(dest, { recursive: true, mode: 0o700 });
       if (existsSync(live)) renameSync(live, join(dest, 'keys'));
@@ -500,7 +506,22 @@ export class WAMonitoringService {
     });
     this.eventEmitter.on('logout.instance', async (instanceName: string) => {
       try {
-        await this.waInstances[instanceName]?.sendDataWebhook(Events.LOGOUT_INSTANCE, null);
+        // darnabt 1127wb F2: the LOGOUT webhook names who ended the link (row was written before this event fired).
+        let endedBy = 'unknown';
+        let disconnectionReasonCode: number | null = null;
+        try {
+          const row = await this.prismaRepository.instance.findFirst({ where: { name: instanceName } });
+          endedBy = endedByFrom(row);
+          disconnectionReasonCode = (row as any)?.disconnectionReasonCode ?? null;
+        } catch (error) {
+          this.logger.warn(`logout webhook: could not read row for "${instanceName}": ${error?.message ?? error}`);
+        }
+        await this.waInstances[instanceName]?.sendDataWebhook(Events.LOGOUT_INSTANCE, {
+          instance: instanceName,
+          endedBy,
+          ownLogout: endedBy === 'ownLogout',
+          disconnectionReasonCode,
+        });
 
         this.clearDelInstanceTime(instanceName);
 
