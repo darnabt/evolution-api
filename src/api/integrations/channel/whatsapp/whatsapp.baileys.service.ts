@@ -5977,6 +5977,19 @@ export class BaileysStartupService extends ChannelStartupService {
         return { video: msg?.message?.videoMessage, caption: data.text };
       }
 
+      // Nawah INBOX-OWNER-1201f (2026-12-01): a file's caption can be edited too (WhatsApp allows it). Same shape as the
+      // photo / video above; Baileys needs the file's mimetype and name for a document. A file sent WITH a caption is
+      // stored as documentWithCaptionMessage { message: { documentMessage } }.
+      const doc =
+        msg?.messageType === 'documentMessage'
+          ? msg?.message?.documentMessage
+          : msg?.messageType === 'documentWithCaptionMessage'
+            ? msg?.message?.documentWithCaptionMessage?.message?.documentMessage
+            : null;
+      if (doc) {
+        return { document: doc, mimetype: doc.mimetype, fileName: doc.fileName, caption: data.text };
+      }
+
       return null;
     } catch (error) {
       this.logger.error(error);
@@ -6037,6 +6050,11 @@ export class BaileysStartupService extends ChannelStartupService {
 
             if (oldMessage.messageType === 'conversation' || oldMessage.messageType === 'extendedTextMessage') {
               oldMessage.message.conversation = data.text;
+            } else if (
+              oldMessage.messageType === 'documentWithCaptionMessage' &&
+              oldMessage.message?.documentWithCaptionMessage?.message?.documentMessage
+            ) {
+              oldMessage.message.documentWithCaptionMessage.message.documentMessage.caption = data.text;
             } else {
               oldMessage.message[oldMessage.messageType].caption = data.text;
             }
