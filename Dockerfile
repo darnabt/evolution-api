@@ -34,6 +34,8 @@ RUN node ./Docker/scripts/patch-baileys-appstate.js
 RUN node ./Docker/scripts/patch-baileys-status-ack.js
 # darnabt: an app-state key shared by a companion is stored for reading but never becomes our upload key
 RUN node ./Docker/scripts/patch-baileys-upload-key.js
+# darnabt: keep the messageSecret of our own phone-sent private messages (it opens a later encrypted edit)
+RUN node ./Docker/scripts/patch-baileys-dsm-secret.js
 
 RUN ./Docker/scripts/generate_database.sh
 

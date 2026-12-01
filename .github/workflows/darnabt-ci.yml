@@ -18,6 +18,11 @@ jobs:
         run: npx prisma generate --schema ./prisma/postgresql-schema.prisma
       - name: Unit tests
         run: npx tsx --test test/auth-state-fail-closed.test.ts test/f2-ended-by.test.ts test/darnabt-key-ask-gate.test.ts
+      - name: Own phone-sent secret (red on stock Baileys, green once patched)
+        run: |
+          if node --test test/darnabt-dsm-secret.test.mjs; then echo "test must fail on unpatched baileys"; exit 1; fi
+          node ./Docker/scripts/patch-baileys-dsm-secret.js
+          node --test test/darnabt-dsm-secret.test.mjs
       - name: Typecheck + build
         run: npm run build
       - name: Docker image builds (same Dockerfile Railway uses)
