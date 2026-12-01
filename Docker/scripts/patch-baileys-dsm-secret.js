@@ -3,8 +3,10 @@
 // deviceSentMessage (whatsmeow send.go builds it the same way). Baileys 7.0.0-rc.9 keeps only the inner
 // message (lib/Utils/decode-wa-message.js), so the secret is lost and a later encrypted edit made on the
 // phone (secretEncryptedMessage, MESSAGE_EDIT) can never be opened. Group messages are not wrapped: they keep it.
-// Fix: when the inner message has no secret, carry the wrapper's messageSecret (32 bytes) onto it. Nothing else
-// is copied. In memory only: no extra request, event, webhook or database statement.
+// Fix 1: when the inner message has no secret, carry the wrapper's messageSecret (32 bytes) onto it. Nothing else
+// is copied. Fix 2: our own encrypted edit also names our own LID in its key (key.senderLid), because the edit key
+// is derived from it and a private chat's key only names the contact. Without it Nawah searches its message table.
+// In memory only: no extra request, event, webhook or database statement.
 const fs = require('fs');
 const path = 'node_modules/baileys/lib/Utils/decode-wa-message.js';
 let src = fs.readFileSync(path, 'utf8');
@@ -28,7 +30,10 @@ src = src.replace(
     '                                messageSecret: dsmSecret\n' +
     '                            });\n' +
     '                        }\n' +
-    '                        msg = dsmInner || msg;',
+    '                        msg = dsmInner || msg;\n' +
+    '                        if (msg.secretEncryptedMessage && fullMessage.key.fromMe && meLid) {\n' +
+    '                            fullMessage.key.senderLid = meLid;\n' +
+    '                        }',
 );
 fs.writeFileSync(path, src);
 console.log('baileys dsm-secret patch: applied');
