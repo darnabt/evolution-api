@@ -84,6 +84,12 @@ import { Boom } from '@hapi/boom';
 import { createId as cuid } from '@paralleldrive/cuid2';
 import { Instance, Message } from '@prisma/client';
 import { createJid } from '@utils/createJid';
+import {
+  isViewOnceImage,
+  VIEW_ONCE_RETRY_TTL_S,
+  viewOnceWithoutPicture,
+  wrapViewOnceImage,
+} from '@utils/darnabt-view-once';
 import { fetchLatestWaWebVersion } from '@utils/fetchLatestWaWebVersion';
 import { makeProxyAgent, makeProxyAgentUndici } from '@utils/makeProxyAgent';
 import { getOnWhatsappCache, saveOnWhatsappCache } from '@utils/onWhatsappCache';
@@ -112,6 +118,7 @@ import makeWASocket, {
   downloadMediaMessage,
   encodeSyncdPatch,
   extractSyncdPatches,
+  generateMessageIDV2,
   generateWAMessageFromContent,
   getAggregateVotesInPollMessage,
   getBinaryNodeChild,
@@ -270,6 +277,8 @@ export class BaileysStartupService extends ChannelStartupService {
 
   private authStateProvider: AuthStateProvider;
   private readonly msgRetryCounterCache: CacheStore = new NodeCache();
+  // darnabt: the stored copy of a one-time photo has no picture, so a phone asking for it again is served from here
+  private readonly viewOnceRetryCache = new NodeCache({ stdTTL: VIEW_ONCE_RETRY_TTL_S, useClones: false });
   private readonly userDevicesCache: CacheStore = new NodeCache({ stdTTL: 300000, useClones: false });
   private endSession = false;
   private logBaileys = this.configService.get<Log>('LOG').BAILEYS;
@@ -737,7 +746,13 @@ export class BaileysStartupService extends ChannelStartupService {
       },
       msgRetryCounterCache: this.msgRetryCounterCache,
       generateHighQualityLinkPreview: true,
-      getMessage: async (key) => (await this.getMessage(key)) as Promise<proto.IMessage>,
+      getMessage: async (key) => {
+        const oneTime = this.viewOnceRetryCache.get<proto.IMessage>(key.id);
+        if (oneTime) return oneTime;
+        const stored = (await this.getMessage(key)) as proto.IMessage;
+        // the stored copy has no picture: re-sending it would deliver an empty photo
+        return isViewOnceImage(stored) ? undefined : stored;
+      },
       ...browserOptions,
       markOnlineOnConnect: this.localSettings.alwaysOnline,
       retryRequestDelayMs: 350,
@@ -2724,6 +2739,23 @@ export class BaileysStartupService extends ChannelStartupService {
     // NOTE: NÃO DEVEMOS GERAR O messageId AQUI, SOMENTE SE VIER INFORMADO POR PARAMETRO. A GERAÇÃO ANTERIOR IMPEDE O WZAP DE IDENTIFICAR A SOURCE.
     if (messageId) option.messageId = messageId;
 
+    // darnabt: a one-time photo, sent the way Baileys' own sendMessage does it (same content, then relay)
+    if (isViewOnceImage(message)) {
+      const m = generateWAMessageFromContent(sender, message, {
+        timestamp: new Date(),
+        userJid: this.instance.wuid,
+        messageId: messageId || generateMessageIDV2(this.client.user?.id),
+        quoted,
+        ephemeralExpiration,
+      });
+      this.viewOnceRetryCache.set(m.key.id, m.message);
+      await this.client.relayMessage(sender, m.message, {
+        messageId: m.key.id,
+        useCachedGroupMetadata: option.useCachedGroupMetadata,
+      });
+      return m;
+    }
+
     if (message['viewOnceMessage']) {
       const m = generateWAMessageFromContent(sender, message, {
         timestamp: new Date(),
@@ -2993,6 +3025,10 @@ export class BaileysStartupService extends ChannelStartupService {
 
       const messageRaw = this.prepareMessage(messageSent);
 
+      // darnabt: from here on (database, webhook, answer, log) a one-time photo is only the fact that it was sent
+      const oneTimePhoto = isViewOnceImage(messageSent?.message);
+      if (oneTimePhoto) messageRaw.message = viewOnceWithoutPicture(messageSent.message);
+
       const isMedia =
         messageSent?.message?.imageMessage ||
         messageSent?.message?.videoMessage ||
@@ -3109,7 +3145,7 @@ export class BaileysStartupService extends ChannelStartupService {
         }
       }
 
-      this.logger.verbose(messageSent);
+      this.logger.verbose(oneTimePhoto ? messageRaw : messageSent);
 
       this.sendDataWebhook(Events.SEND_MESSAGE, messageRaw);
 
@@ -3449,6 +3485,13 @@ export class BaileysStartupService extends ChannelStartupService {
 
       if (mediaMessage.mediatype === 'video') {
         prepareMedia[mediaType].gifPlayback = false;
+      }
+
+      if (mediaMessage.viewOnce) {
+        if (mediaMessage.mediatype !== 'image') throw new Error('viewOnce is only for images');
+        return generateWAMessageFromContent('', wrapViewOnceImage(prepareMedia[mediaType]), {
+          userJid: this.instance.wuid,
+        });
       }
 
       return generateWAMessageFromContent(

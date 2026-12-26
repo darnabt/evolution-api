@@ -17,7 +17,7 @@ jobs:
       - name: Prisma client (postgresql)
         run: npx prisma generate --schema ./prisma/postgresql-schema.prisma
       - name: Unit tests
-        run: npx tsx --test test/auth-state-fail-closed.test.ts test/f2-ended-by.test.ts test/darnabt-key-ask-gate.test.ts
+        run: npx tsx --test --test-force-exit test/auth-state-fail-closed.test.ts test/f2-ended-by.test.ts test/darnabt-key-ask-gate.test.ts test/darnabt-view-once.test.ts
       - name: Own phone-sent secret (red on stock Baileys, green once patched)
         run: |
           if node --test test/darnabt-dsm-secret.test.mjs; then echo "test must fail on unpatched baileys"; exit 1; fi

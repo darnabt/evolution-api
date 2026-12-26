@@ -73,6 +73,21 @@ export class MessageRouter extends RouterBroker {
 
         return res.status(HttpStatus.CREATED).json(response);
       })
+      // darnabt: a one-time photo has its own address on purpose. A server without it answers 404 and nothing goes out;
+      // `viewOnce` on sendMedia would be ignored by an older server and the photo would leave as an ordinary one.
+      .post(this.routerPath('sendViewOnce'), ...guards, async (req, res) => {
+        req.body = { ...req.body, mediatype: 'image', viewOnce: true };
+        const bodyData = req.body;
+
+        const response = await this.dataValidate<SendMediaDto>({
+          request: req,
+          schema: mediaMessageSchema,
+          ClassRef: SendMediaDto,
+          execute: (instance) => sendMessageController.sendMedia(instance, bodyData),
+        });
+
+        return res.status(HttpStatus.CREATED).json(response);
+      })
       .post(this.routerPath('sendPtv'), ...guards, upload.single('file'), async (req, res) => {
         const bodyData = req.body;
 

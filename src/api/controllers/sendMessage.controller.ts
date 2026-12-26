@@ -16,6 +16,7 @@ import {
 } from '@api/dto/sendMessage.dto';
 import { WAMonitoringService } from '@api/services/monitor.service';
 import { BadRequestException } from '@exceptions';
+import { viewOnceRefusal } from '@utils/darnabt-view-once';
 import { isBase64, isURL } from 'class-validator';
 import emojiRegex from 'emoji-regex';
 
@@ -43,6 +44,9 @@ export class SendMessageController {
     if (isBase64(data?.media) && !data?.fileName && data?.mediatype === 'document') {
       throw new BadRequestException('For base64 the file name must be informed.');
     }
+
+    const refusal = viewOnceRefusal(data, this.waMonitor.waInstances[instanceName]?.integration);
+    if (refusal) throw new BadRequestException(refusal);
 
     if (file || isURL(data?.media) || isBase64(data?.media)) {
       return await this.waMonitor.waInstances[instanceName].mediaMessage(data, file);

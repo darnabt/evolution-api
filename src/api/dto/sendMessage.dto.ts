@@ -24,6 +24,7 @@ export class MediaMessage {
   fileName?: string;
   // url or base64
   media: string;
+  viewOnce?: boolean;
 }
 
 export class StatusMessage {
@@ -81,6 +82,8 @@ export class SendMediaDto extends Metadata {
   fileName?: string;
   // url or base64
   media: string;
+  // darnabt: images only — a WhatsApp «view once» photo
+  viewOnce?: boolean;
 }
 
 export class SendPtvDto extends Metadata {
